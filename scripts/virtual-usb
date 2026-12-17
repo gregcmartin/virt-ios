@@ -1,0 +1,13 @@
+#!/bin/bash
+# Operate only in the local Ubuntu VM. Never call a macOS USB client.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "${1:-}" in
+    setup)
+        scripts/linux-host ssh 'bash -s' < scripts/guest-usb-setup
+        scripts/linux-host ssh 'set -eu; test "$(hostname)" = vios; cat > ~/vios-usb/client; chmod 700 ~/vios-usb/client' < scripts/guest-usb
+        scripts/linux-host ssh 'set -eu; test "$(hostname)" = vios; cat > ~/vios-qemu; chmod 700 ~/vios-qemu' < scripts/vios-qemu;;
+    connect|status|pair|list)
+        scripts/linux-host ssh "exec ~/vios-usb/client $1";;
+    *) echo 'Usage: scripts/virtual-usb setup | connect | status | pair | list' >&2; exit 2;;
+esac

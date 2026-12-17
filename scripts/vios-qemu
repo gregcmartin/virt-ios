@@ -1,0 +1,19 @@
+#!/bin/bash
+# Called by start-vm.sh inside Ubuntu.
+set -eu
+if [ "${VIOS_VIRTUAL_USB:-0}" = 1 ]; then
+    test "$(hostname)" = vios && test "$(id -un)" = ubuntu || exit 1
+    for dev in /sys/bus/usb/devices/*; do
+        [ ! -e "$dev" ] || [[ "$(realpath "$dev")" == /sys/devices/platform/vhci_hcd* ]] || exit 1
+    done
+    install -d -m 700 "$HOME/vios-usb"
+    set -- "$@" -chardev "socket,id=vusb,path=$HOME/vios-usb/phone.sock,server=on,wait=off" \
+        -global vresearch-vusb.chardev=vusb -trace vusb_pci_status
+fi
+engine="$HOME/vphone-linux/qemu/build/qemu-system-aarch64"
+# A single Apple power source, on the normal iOS boot path only. Leave
+# upstream binaries usable before the optional local model has been built.
+if "$engine" -device help 2>/dev/null | grep -Fq '"vios-battery-pci"'; then
+    set -- "$@" -device "vios-battery-pci,id=vios-battery,disable-legacy=on"
+fi
+exec "$engine" "$@" -qmp "unix:$HOME/vios.qmp,server=on,wait=off"

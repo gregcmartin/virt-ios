@@ -1,0 +1,21 @@
+#!/bin/bash
+# Keep the restore image's own directory and file metadata when creating
+# the single launchd job in a private, writable guest image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+disk="${1:?missing path to disposable guest ramdisk}"
+mountdir=$(mktemp -d)
+trap 'rmdir "$mountdir"' EXIT
+hdiutil attach -owners off -nobrowse -mountpoint "$mountdir" "$disk"
+trap 'hdiutil detach "$mountdir" && rmdir "$mountdir"' EXIT
+lib="$mountdir/System/Library"
+original="$lib/LaunchDaemons.old"
+job=com.jprx.bash.plist
+test -f "$lib/LaunchDaemons/$job" && test -d "$original" || exit 1
+mkdir "$lib/DisabledJobs"
+mv "$original"/*.plist "$lib/DisabledJobs/"
+plist=$(find "$lib/DisabledJobs" -type f -name '*.plist' | head -n 1)
+mv "$plist" "$original/$job"
+cat "$lib/LaunchDaemons/$job" > "$original/$job"
+mv "$lib/LaunchDaemons" "$lib/UnprivilegedJobs"
+mv "$original" "$lib/LaunchDaemons"

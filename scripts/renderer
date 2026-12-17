@@ -1,0 +1,53 @@
+#!/bin/bash
+# Apply the VIOS MSAA approximation only to this pinned guest renderer.
+set -euo pipefail
+test "$(hostname)" = vios
+mkdir -p "$HOME/vios-lvp"
+cd "$HOME/vios-lvp"
+# Private ICD. Never replace the system driver. The updates build 26.2.4
+# crashed its llvmpipe threads while iOS rendered Setup Assistant.
+deb=mesa-vulkan-drivers_26.0.3-1ubuntu1_$(dpkg --print-architecture).deb
+test -f "$deb" || apt-get download mesa-vulkan-drivers=26.0.3-1ubuntu1
+hash=$(apt-cache show mesa-vulkan-drivers=26.0.3-1ubuntu1 | awk '/^SHA256:/ && !seen++ {print $2}')
+[[ $hash =~ ^[a-f0-9]{64}$ ]]
+echo "$hash *$deb" | sha256sum -c -
+dpkg-deb -x "$deb" .
+python3 - <<'PY'
+from pathlib import Path
+import json
+manifest=json.loads(Path('usr/share/vulkan/icd.d/lvp_icd.json').read_text())
+driver, = Path('usr/lib').glob('*-linux-gnu/libvulkan_lvp.so')
+manifest['ICD']['library_path']=str(driver.resolve(strict=True))
+Path('local.json').write_text(json.dumps(manifest))
+PY
+cd "$HOME/vphone-linux"
+test "$(git -C reims-vgpu rev-parse HEAD)" = 3b74486dd6dd876625ac8985e7bb866b682f223a
+export PATH="$HOME/.cargo/bin:$PATH"
+python3 - <<'PY'
+from pathlib import Path
+base = Path('reims-vgpu/crates/reims-vgpu-vulkan/src/gpu')
+# The guest uses a two-sample render pass even though lavapipe does not
+# advertise that sample count. Texture, pass and PSO must agree.
+changes = [
+    ('desc.rs','desc.sample_count','d.sample_count',1),
+    ('desc.rs','d.default_raster_sample_count','v',1),
+    ('serialized.rs','desc.raster_sample_count','samples',2),
+]
+files = {}
+for source,destination,value,count in changes:
+    path=base/source
+    text=files.setdefault(path,path.read_text())
+    old=f'{destination} = {value};'
+    new=(f'{destination} = if {value} == 2 && std::env::var_os("VIOS_LVP_MSAA").is_some() '
+         f'{{ 4 }} else {{ {value} }};')
+    if text.count(new)==count:
+        continue
+    if text.count(old)!=count:
+        raise SystemExit(f'Unexpected renderer source in {path}')
+    files[path]=text.replace(old,new)
+for path,text in files.items():
+    if path.read_text()!=text:
+        path.write_text(text)
+PY
+git -C reims-vgpu diff --check
+./build.sh

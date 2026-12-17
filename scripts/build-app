@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build
+tmp=$(mktemp -d "$PWD/build/Touch.XXXXXX")
+app=$tmp/Payload/Touch.app
+mkdir -p "$app"
+xcrun --sdk iphoneos clang++ -target arm64-apple-ios18.0 -std=c++20 -O2 -fobjc-arc -framework UIKit -framework Foundation examples/Touch.mm -o "$app/Touch"
+python3 - "$app/Info.plist" <<'PY'
+import sys, plistlib
+with open(sys.argv[1], 'wb') as file:
+    plistlib.dump(dict(CFBundleIdentifier="org.vios.Touch", CFBundleName="Touch",
+        CFBundleExecutable="Touch", CFBundleVersion="1", CFBundleShortVersionString="1.0",
+        CFBundleSupportedPlatforms=["iPhoneOS"], CFBundlePackageType="APPL",
+        UIDeviceFamily=[1], MinimumOSVersion="18.0", UILaunchScreen={},
+        UIApplicationSceneManifest=dict(UIApplicationSupportsMultipleScenes=False,
+            UISceneConfigurations=dict(UIWindowSceneSessionRoleApplication=[
+              dict(UISceneConfigurationName="Default", UISceneDelegateClassName="Scene")]))), file)
+PY
+codesign -fs - "$app"
+codesign --verify "$app"
+(cd "$tmp" && zip -q -r Touch.ipa Payload)
+mv "$tmp/Touch.ipa" build/Touch.ipa
+python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$tmp"

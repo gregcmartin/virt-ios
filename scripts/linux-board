@@ -1,0 +1,25 @@
+#!/bin/bash
+# Build the Darwin machine on Linux using this project's pinned source.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+scripts/linux-host ssh 'bash -s' <<'LINUX'
+set -euo pipefail
+cd "$HOME/vios-cli"
+mkdir -p .work/darwin-vm .work/pro/firmware
+cd .work/darwin-vm
+pin=bad6336fb24211f8c4e8e946c259bd5b12417340
+if [ ! -e qemu-sptm/.git ]; then
+    git init -q qemu-sptm
+    git -C qemu-sptm remote add origin https://github.com/jprx/qemu-sptm.git
+    git -C qemu-sptm fetch --depth 1 origin "$pin"
+    git -C qemu-sptm checkout -q --detach FETCH_HEAD
+fi
+cd qemu-sptm
+test "$(git rev-parse HEAD)" = "$pin"
+mkdir -p build
+cd build
+if [ ! -f build.ninja ]; then
+    ../configure --target-list=aarch64-softmmu --disable-pvg --disable-gtk --disable-sdl --disable-tools --disable-docs --disable-werror
+fi
+ninja -j6 qemu-system-aarch64
+LINUX

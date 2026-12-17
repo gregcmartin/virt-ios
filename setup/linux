@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+[[ $(uname -s) == Linux ]] || exit 1
+command -v apt-get >/dev/null || { echo 'Use Debian or Ubuntu with apt.' >&2; exit 1; }
+packages=(g++ make python3 python3-venv git pkg-config tesseract-ocr tesseract-ocr-eng)
+if [[ $1 != headless ]]; then packages+=(libsdl2-dev libpng-dev zenity); fi
+if [[ $1 != client ]]; then
+    [[ -r /dev/kvm && -w /dev/kvm ]] || { echo 'Grant this user KVM access, then retry.' >&2; exit 1; }
+    packages+=(qemu-utils genisoimage libdigest-sha-perl openssh-client curl ca-certificates)
+    case $(uname -m) in
+        x86_64) packages+=(qemu-system-x86) ;;
+        aarch64) packages+=(qemu-system-arm qemu-efi-aarch64) ;;
+        *) echo 'Use x86_64 or arm64.' >&2; exit 1 ;;
+    esac
+fi
+missing=()
+for pkg in "${packages[@]}"; do
+    [[ $(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null) == 'install ok installed' ]] || missing+=("$pkg")
+done
+if ((${#missing[@]})); then
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends "${missing[@]}"
+fi
+python3 -c 'import sys;sys.exit(0 if sys.version_info>=(3,10) else "Use Python 3.10 or newer.")'

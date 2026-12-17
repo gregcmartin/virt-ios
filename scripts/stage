@@ -1,0 +1,23 @@
+#!/bin/bash
+# Add an iPhoneOS command-line executable to a private copy of the guest.
+set -euo pipefail
+src=$1
+dest=$2
+cd "$(dirname "$0")/.."
+base="$PWD/.work/pro"
+test -f "$src"
+test -d "$dest"
+xcrun vtool -show-build "$src" | grep -Eq 'platform IOS$' || {
+  echo 'Expected an iPhoneOS executable, not macOS or iOS Simulator.' >&2; exit 1;
+}
+cp -c "$base/console.dmg" "$dest/run.dmg"
+mkdir "$dest/mnt"
+hdiutil attach -nobrowse -owners off -mountpoint "$dest/mnt" "$dest/run.dmg" >/dev/null
+trap 'hdiutil detach "$dest/mnt" >/dev/null' EXIT
+program="$dest/mnt/bin/vios-program"
+install -m 755 "$src" "$program"
+codesign --force -s - "$program"
+hash=$(codesign -dvvv "$program" 2>&1 | sed -n 's/^CDHash=//p')
+test "${#hash}" -eq 40
+{ cat "$base/firmware/all_hashes"; echo "$hash"; } | sort -u > "$dest/hashes"
+"$base/build_tc.py" "$dest/hashes" "$dest/run.tc"

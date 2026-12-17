@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""Worker for the locked SDL viewer. stdin/stdout are a private socket pair."""
+import os
+from phone import guest_command, display_command
+
+args = guest_command(display_command('stream'))
+os.execvp(args[0], args)

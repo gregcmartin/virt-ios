@@ -1,0 +1,27 @@
+#!/bin/bash
+# The test uses a private lavapipe ICD, synthetic offscreen images and an iOS
+# service status read. It never touches the display, app state or VM lifecycle.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ${VIRT_IOS_LOCAL:-0} != 1 ]]; then
+  COPYFILE_DISABLE=1 tar -cf - scripts/bench-renderer tests/renderer | \
+    scripts/linux-host ssh 'set -eu; cd "$HOME/vios-cli"; tar xf -; VIRT_IOS_LOCAL=1 exec scripts/bench-renderer'
+  exit
+fi
+test "$(hostname)" = vios && test "$(uname -m)" = aarch64 || exit 1
+export VK_DRIVER_FILES="$HOME/vios-lvp/local.json"
+test -r "$VK_DRIVER_FILES"
+mkdir -p build/vk
+(
+    mkdir -p -m 700 "$HOME/vios-lvp/bench-tools"
+    cd "$HOME/vios-lvp/bench-tools"
+    deb=glslang-tools_16.2.0-2_arm64.deb
+    test -f "$deb" || apt-get download glslang-tools=16.2.0-2
+    echo "13ac8e0517b46186e75f22a0822f8451eaa04a4a1de202dedaa550aed9f6222c *$deb" | sha256sum -c --quiet -
+    dpkg-deb -x "$deb" .
+)
+for f in layer.vert layer.frag; do
+    "$HOME/vios-lvp/bench-tools/usr/bin/glslangValidator" -V "tests/renderer/$f" -o "build/vk/$f.spv"
+done
+g++ -std=c++20 -O2 -Wall tests/renderer/bench.cpp -o build/vk/bench -lvulkan
+timeout 90 python3 tests/renderer/compare.py

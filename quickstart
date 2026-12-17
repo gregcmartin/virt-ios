@@ -1,0 +1,85 @@
+#!/bin/bash
+# Run from Finder or a terminal. The long build and restore run inside Ubuntu.
+set -euo pipefail
+cd "$(dirname "$0")"
+umask 077
+if [[ ${1:-} == --device ]]; then
+    [[ $# -ge 2 ]] || { echo 'Supply a phone name.' >&2; exit 2; }
+    phone=$2
+    shift 2
+    exec python3 scripts/device.py "$phone" setup "$@"
+fi
+mode=full
+view=1
+resume=0
+for arg in "$@"; do
+    case "$arg" in
+        --check) mode=check ;;
+        --client-only) mode=client ;;
+        --vm-only) mode=vm; view=0 ;;
+        --headless) view=0 ;;
+        --resume) resume=1 ;;
+        -h|--help) echo 'Usage: ./quickstart [--device NAME] [--check | --client-only | --vm-only] [--headless] [--resume]'; exit 0 ;;
+        *) echo "Unknown option $arg" >&2; exit 2 ;;
+    esac
+done
+case $(uname -s) in
+    Darwin) platform=macos ;;
+    Linux) platform=linux ;;
+    *) echo 'Requires macOS or Linux.' >&2; exit 1 ;;
+esac
+if [[ $mode == check ]]; then
+    echo "Virt-IOS preflight on $platform $(uname -m)"
+    for tool in python3 make c++ pkg-config tesseract ssh curl git; do
+        command -v "$tool" || echo "Needs $tool"
+    done
+    df -h .
+    if [[ $platform == macos ]]; then
+        [[ $(uname -m) == arm64 ]] && command -v brew && xcode-select -p
+    else
+        [[ -r /dev/kvm && -w /dev/kvm ]] || { echo 'KVM unavailable. --client-only can still build the client.'; exit 1; }
+    fi
+    exit
+fi
+unset VIRT_IOS_LOCAL
+mkdir -p .work
+if [[ $mode == client ]]; then
+    "setup/$platform" client
+    make check
+    exit
+fi
+if ((view)); then
+    "setup/$platform" full
+    make check
+else
+    "setup/$platform" headless
+    make check-headless
+fi
+state=${VIRT_IOS_STATE:-"$PWD/.work/linux"}
+if [[ ! -e "$state/disk.qcow2" ]]; then
+    mkdir -p "$state"
+    available=$(df -Pk "$state" | awk 'END {print $4}')
+    if ((available < 115343360)); then echo 'Allow at least 110 GiB free for a new VM.' >&2; exit 1; fi
+fi
+echo 'Starting the private Ubuntu build VM…'
+scripts/linux-host up
+for _ in {1..100}; do
+    if scripts/linux-host ssh 'test "$(hostname)" = vios' 2>/dev/null; then break; fi
+    sleep 3
+done
+scripts/linux-host ssh 'set -e; test "$(hostname)" = vios; test "$(id -un)" = ubuntu; cloud-init status --wait'
+[[ $mode != vm ]] || exit 0
+echo "Checking guest state. Detailed setup logs stay in $state/setup.log."
+VIRT_IOS_RESUME="$resume" scripts/provision --report 3>&1 >>"$state/setup.log" 2>&1 || {
+    echo 'Provisioning stopped. Review setup.log in the VM state directory locally. See docs/SETUP.md before resuming.' >&2
+    exit 1
+}
+./virt-ios phone status
+make test-battery
+echo 'Virt-IOS is ready. Configure a local MCP client with the absolute path below.'
+if [[ -n ${VIRT_IOS_SELECTED:-} ]]; then
+    echo "$PWD/scripts/mcp-server --device $VIRT_IOS_SELECTED"
+else
+    echo "$PWD/scripts/mcp-server"
+    if ((view)); then exec ./virt-ios view; fi
+fi

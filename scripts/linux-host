@@ -1,0 +1,91 @@
+#!/bin/bash
+# One private Ubuntu image for both clients. No host directory or USB sharing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+state=${VIRT_IOS_STATE:-"$PWD/.work/linux"}
+port=${VIRT_IOS_PORT:-49381}
+[[ $port =~ ^[1-9][0-9]{3,4}$ ]] && ((port<=65535)) || exit 2
+mkdir -p "$state"
+cd "$state"
+
+connect() {
+    test -r key || { echo 'Run ./quickstart first.' >&2; exit 1; }
+    exec ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5 \
+        -o UserKnownHostsFile=hosts -o StrictHostKeyChecking=accept-new -o ForwardAgent=no \
+        -i key -p "$port" ubuntu@127.0.0.1 "$@"
+}
+case "${1:-}" in
+    ssh) shift; connect "$@" ;;
+    down) connect 'test "$(hostname)" = vios && sudo systemctl poweroff' ;;
+    up) ;;
+    *) echo 'Usage: scripts/linux-host up | ssh [command] | down' >&2; exit 2 ;;
+esac
+if ! python3 -c 'import os,stat,sys; st=os.stat("."); sys.exit(int(st.st_uid!=os.getuid() or stat.S_IMODE(st.st_mode)!=0o700))'; then
+    echo 'VM state directory must be private (mode 700).' >&2
+    exit 1
+fi
+if test -s linux.pid && kill -0 "$(cat linux.pid)" 2>/dev/null; then
+    (connect 'test "$(hostname)" = vios') || { echo 'Existing VM process. Wait for SSH and try again.' >&2; exit 1; }
+    exit 0
+fi
+case "$(uname -s)/$(uname -m)" in
+    Darwin/arm64)
+        arch=arm64
+        engine=qemu-system-aarch64
+        firmware="$(brew --prefix)/share/qemu/edk2-aarch64-code.fd"
+        opts=(-machine "virt,accel=hvf,highmem=on" -bios "$firmware")
+        iso=mkisofs ;;
+    Linux/aarch64|Linux/x86_64)
+        test -r /dev/kvm && test -w /dev/kvm || { echo 'KVM access required for the Ubuntu VM.' >&2; exit 1; }
+        iso=genisoimage
+        if [ "$(uname -m)" = aarch64 ]; then
+            arch=arm64
+            engine=qemu-system-aarch64
+            opts=(-machine "virt,accel=kvm" -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd)
+        else
+            arch=amd64
+            engine=qemu-system-x86_64
+            opts=(-machine "q35,accel=kvm,usb=off" -nodefaults)
+        fi ;;
+    *) echo 'Use Apple silicon macOS or x86_64/arm64 Linux with KVM.' >&2; exit 1 ;;
+esac
+base="ubuntu-26.04-server-cloudimg-$arch.img"
+if [ "$arch" = arm64 ]; then
+    hash=7fd0f52ad740e2ab1b174b3019eded655ed9334a5815098eb0e8c0056b9ee950
+else
+    hash=3deac6366b7ab3a2f0c60e96292362ec707ea245c8a5d3cbdff02f5afaa6f1c0
+fi
+if [ ! -e disk.qcow2 ]; then
+    if [ ! -f "$base" ]; then
+        curl -fLSs --retry 3 "https://cloud-images.ubuntu.com/releases/26.04/release-20261212/$base" -o "$base.partial"
+        echo "$hash  $base.partial" | shasum -a 256 -c -
+        mv "$base.partial" "$base"
+    fi
+    echo "$hash  $base" | shasum -a 256 -c -
+    [ -f key ] || ssh-keygen -q -t ed25519 -f key -N '' -C virt-ios
+    mkdir -p seed
+    printf 'instance-id: virt-ios-local\nlocal-hostname: vios\n' >seed/meta-data
+    printf '#cloud-config\nssh_pwauth: false\nssh_authorized_keys:\n  - %s\n' "$(cat key.pub)" >seed/user-data
+    "$iso" -quiet -output seed.iso -volid cidata -joliet -rock seed
+    qemu-img create -q -f qcow2 -F qcow2 -b "$base" disk.qcow2 150G
+fi
+# Daemonizing via QEMU forks after HVF initializes. Saving the GIC can then
+# abort in the Objective-C runtime. Start a new session before exec instead.
+exec python3 -c '
+import os, subprocess, sys, time
+proc = subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL, stderr=open("engine.log","ab"))
+for _ in range(150):
+    time.sleep(.1)
+    if proc.poll() is not None:
+        sys.exit("VM exited during startup. Inspect engine.log.")
+    if os.path.isfile("linux.pid") and open("linux.pid").read().strip()==str(proc.pid) and os.path.exists("control.sock"):
+        sys.exit(0)
+sys.exit("VM startup unconfirmed. Check status before retrying.")
+' "$engine" -name virt-ios-linux "${opts[@]}" -cpu host -smp 8 -m 32G \
+    -display none -serial file:linux.log -monitor none -qmp unix:control.sock,server=on,wait=off \
+    -drive if=virtio,file=disk.qcow2,format=qcow2,discard=unmap \
+    -drive if=virtio,file=seed.iso,format=raw,readonly=on \
+    -device virtio-rng-pci -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:22" \
+    -pidfile linux.pid

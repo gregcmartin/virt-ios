@@ -1,0 +1,22 @@
+#!/bin/bash
+# Unpack clients only inside the disposable VM. apt verifies signed archive metadata.
+set -euo pipefail
+test "$(hostname)" = vios && test "$(id -un)" = ubuntu || exit 1
+for dev in /sys/bus/usb/devices/*; do
+    [ ! -e "$dev" ] || [[ "$(realpath "$dev")" == /sys/devices/platform/vhci_hcd* ]] || exit 1
+done
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    dpkg-dev libimobiledevice-1.0-6 libimobiledevice-glue-1.0-0 libplist-2.0-4 libtatsu0 libusbmuxd-2.0-7
+umask 077
+install -d -m 700 "$HOME/vios-usb"
+cd "$HOME/vios-usb"
+arch=$(dpkg --print-architecture)
+for spec in ideviceinstaller=1.2.0-1 libimobiledevice-utils=1.4.0-1build1 libzip5=1.11.4-2; do
+    deb="${spec/=/_}_$arch.deb"
+    apt-get download "$spec"
+    hash=$(apt-cache show "$spec" | awk '/^SHA256:/ && !seen++ {print $2}')
+    [[ $hash =~ ^[a-f0-9]{64}$ ]]
+    echo "$hash  $deb" | sha256sum -c -
+    dpkg-deb -x "$deb" .
+done
+LD_LIBRARY_PATH="$PWD/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)" usr/bin/ideviceinstaller --version

@@ -1,0 +1,24 @@
+#!/bin/bash
+# Transfer the matched test images from the Mac to its project-local Linux VM.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+make build/Probe
+d=$(mktemp -d "$PWD/.work/pro/test.XXXXXX")
+mkdir "$d/probe"
+scripts/stage "$PWD/build/Probe" "$d/probe"
+COPYFILE_DISABLE=1 tar --no-xattrs -cf - -C "$PWD/.work/pro" console.dmg firmware/{bootkc,dtree,sptm,txm,ramdisk.tc} \
+  -C "$d" probe/run.dmg probe/run.tc | scripts/linux-host ssh '
+    set -eu
+    cd "$HOME/vios-cli/.work/pro"
+    tar xf -
+  '
+python3 - "$d" <<'PY'
+import sys, pathlib
+p=pathlib.Path(sys.argv[1])
+for name in ("run.dmg","run.tc","hashes"):
+    (p/"probe"/name).unlink()
+(p/"probe/mnt").rmdir()
+(p/"probe").rmdir()
+p.rmdir()
+PY
+scripts/linux-host ssh 'cd "$HOME/vios-cli" && make virt-ios && ./virt-ios board && ./virt-ios probe'

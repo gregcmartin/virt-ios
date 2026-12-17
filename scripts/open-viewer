@@ -1,0 +1,7 @@
+#!/bin/bash
+# Invoked only on an explicit request to view a headless installation.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $(uname -s) == Darwin ]]; then setup/macos client; else setup/linux client; fi
+make viewer
+exec ./virt-ios view "$@"

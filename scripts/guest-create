@@ -1,0 +1,138 @@
+#!/bin/bash
+# This file executes inside the project Ubuntu machine only.
+set -euo pipefail
+test "$(hostname)" = vios && test "$(id -un)" = ubuntu || exit 1
+cd "$HOME/vphone-linux"
+test "$(git rev-parse HEAD)" = 5c4e0ec33c0189ee10d484d965848b3b9d37e39f
+# Never attach or restore a physical phone.
+for dev in /sys/bus/usb/devices/*; do
+  [ ! -e "$dev" ] || [[ "$(realpath "$dev")" == /sys/devices/platform/vhci_hcd* ]] || exit 1
+done
+export PATH="$HOME/.cargo/bin:$PATH"
+export VPHONE_FIRST_BOOT_QMP="$HOME/vios.qmp"
+# On a software renderer the daemon may not answer until well into migration.
+export VPHONE_FIRST_BOOT_TIMEOUT=7200
+export VIOS_LVP_MSAA=1
+export VK_DRIVER_FILES="$HOME/vios-lvp/local.json"
+export LP_NUM_THREADS=2 WINDOW=0 VPHONE_RESTORE_BOOT_ARGS_EXTRA=serial=3
+if [[ ${1:-} != --dry-run ]]; then test -f "$VK_DRIVER_FILES"; fi
+# A resumed boot can have migrated and finished Setup Assistant already.
+# Re-running setup.skip force-restarts SpringBoard even on a configured guest.
+# Keep the upstream file intact and use a checked, idempotent local copy.
+python3 - <<'PY'
+from pathlib import Path
+source=Path('setup/create-vm.sh').read_text()
+# Only the final graphical boot uses the VIOS launcher. It supplies QMP
+# itself. Leave firmware restore and initial USB discovery unchanged.
+launch='    GFX=${GFX:-1} WINDOW=${WINDOW:-1} CID=$CID "$QEMU_RUN" "$VM" "${qmp_args[@]}"'
+assert source.count(launch)==1
+source=source.replace(launch,'    QEMU="$HOME/vios-qemu" GFX=${GFX:-1} WINDOW=${WINDOW:-1} CID=$CID "$QEMU_RUN" "$VM"')
+probe=[line for line in source.splitlines() if line.startswith('    vrpc ') and '"setup.status"' in line]
+assert len(probe)==1 and probe[0].endswith(' |')
+probe_end='      grep -q \'"data_migration_done":true\' && break'
+poll=probe[0]+'\n'+probe_end
+assert source.count(poll)==1
+source=source.replace(poll, '    setup_state=$('+probe[0].strip()[:-2]+') &&\n'
+                      +probe_end.replace(' && break', ' <<< "$setup_state" && break'))
+match=[line for line in source.splitlines() if line.startswith('  vrpc ') and '"setup.skip"' in line]
+assert len(match)==1
+replacement="""  if grep -Eq '"setup_done" *: *true' <<< "$setup_state"; then
+    log "  setup already completed, preserving the current SpringBoard"
+  elif grep -Eq '"setup_done" *: *false' <<< "$setup_state"; then
+    %s
+  else
+    die "No reliable setup status"
+  fi""" % match[0].strip()
+# The host tool can stay alive after the restore ramdisk failed during virtual
+# USB handoff and rebooted. Only touch this launcher's own process group.
+def change(text,old,new):
+    if text.count(old)!=1:
+        raise SystemExit("Unexpected upstream restore script")
+    return text.replace(old,new)
+
+def helper(filename,body):
+    p=Path("tools")/filename
+    p.write_text(body)
+    p.chmod(0o700)
+
+# After the scale change the old process can exit a few seconds before
+# Linux releases its tmpfs-backed RAM. Wait before upstream checks capacity.
+restart='    wait_vm_exit\n    boot_vm'
+source=change(source,restart,r'''    wait_vm_exit
+    local need available release_deadline=$((SECONDS+120))
+    need=$(numfmt --from=iec "${MEM:-8G}")
+    while true; do
+      available=$(df -B1 --output=avail /dev/shm | tail -1)
+      if ((available >= need)); then break; fi
+      ((SECONDS < release_deadline)) || die "Insufficient shared memory after shutdown. Check /dev/shm inside Ubuntu."
+      sleep 2
+    done
+    boot_vm''')
+
+# On resume, FrontBoard can be up before the main display is ready. Use the
+# existing wait budget for a negative availability reply on the modern API
+# as well. Keep all identity, geometry and running-scale checks intact.
+scale=Path('tools/guest-dt-scale.py').read_text()
+probe_scale='            result = rpc(method, _deadline=deadline)'
+scale=change(scale,probe_scale,probe_scale+'''
+            if method == "display.metrics" and result.get("available") is False and args.wait_screen:
+                raise ScreenGeometryUnavailable("Main display not ready")''')
+compile(scale,'vios-guest-dt-scale.py','exec')
+helper('vios-guest-dt-scale.py',scale)
+source=change(source,'scale_result=$(python3 "$T/guest-dt-scale.py"',
+                     'scale_result=$(python3 "$T/vios-guest-dt-scale.py"')
+
+# Give the emulated restore device time to post its receive queue after
+# switching out of recovery. Keep the original exporter for other stages.
+exporter=Path('tools/vusb-usbip.py').read_text()
+control='        if trace_control:\n            usb_trace(\n                "usb.control.begin",'
+exporter=change(exporter,control,control.replace('            usb_trace(',
+                '            await asyncio.sleep(0.100)\n            usb_trace('))
+exporter=change(exporter,'await asyncio.sleep(REDISCOVER_DELAY)',
+                'await asyncio.sleep(2.0 if self.stage_id >= 3 else REDISCOVER_DELAY)')
+exporter=change(exporter,'await self.discover(reset_timeout=STAGE_TIMEOUT)',
+                'await self.discover(reset_timeout=45 if self.stage_id >= 3 else STAGE_TIMEOUT)')
+compile(exporter,'vios-vusb-usbip.py','exec')
+helper('vios-vusb-usbip.py',exporter)
+dfu=Path('tools/dfu-up.sh').read_text()
+helper('vios-dfu-up.sh',change(dfu,'EXPORTER=$PWD/tools/vusb-usbip.py',
+                              'EXPORTER=$PWD/tools/vios-vusb-usbip.py'))
+source=change(source,'"$T/dfu-up.sh" "$VM" "$VM/.runs-dfu"',
+                     '"$T/vios-dfu-up.sh" "$VM" "$VM/.runs-dfu"')
+wait=Path('tools/restore-wait.sh').read_text()
+loop='while kill -0 "$pid" 2>/dev/null; do'
+guard=r'''
+  serial="$(dirname "$LOG")/serial.log"
+  if [[ -f $serial && -z "$finished_at" ]] &&
+     grep -aFq 'Waiting for device to enter restore mode' "$LOG" &&
+     ! grep -aiq 'restore finished' "$LOG" &&
+     grep -aFq 'restore-outcome = initial_engine_failure_no_return' "$serial" &&
+     grep -aFq 'ApplePSCI - system reset' "$serial" &&
+     ! grep -aFq 'ASR RESTORE PROGRESS:' "$serial"; then
+    echo "The virtual USB handoff failed before restoration. Inspect the private logs before resuming." >&2
+    kill -TERM -- "-$pid" 2>/dev/null
+    for _ in {1..10}; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    if kill -0 "$pid" 2>/dev/null; then kill -KILL -- "-$pid" 2>/dev/null; fi
+    wait "$pid" 2>/dev/null
+    [[ -z "$tailer" ]] || kill "$tailer" 2>/dev/null
+    exit 1
+  fi'''
+helper('vios-restore-wait.sh',change(wait,loop,loop+guard))
+source=change(source,'"$T/restore-wait.sh"','"$T/vios-restore-wait.sh"')
+path=Path("setup/vios-create-vm.sh")
+path.write_text(source.replace(match[0],replacement))
+path.chmod(0o700)
+PY
+bash -n ./tools/vios-dfu-up.sh
+bash -n ./tools/vios-restore-wait.sh
+bash -n ./setup/vios-create-vm.sh
+if [[ ${1:-} == --dry-run ]]; then
+    exec ./setup/vios-create-vm.sh -y --dry-run --device iPhone17,3 --ios 27.0.1 --name vios --scale 2
+fi
+exec flock -n -o "$HOME/vios-lifecycle.lock" bash -c '
+    set -eu
+    if [ -e "$HOME/create.log" ]; then
+        mv "$HOME/create.log" "$HOME/create-$(date -u +%Y%m%dT%H%M%SZ)-$$.log"
+    fi
+    exec ./setup/vios-create-vm.sh -y --device iPhone17,3 --ios 27.0.1 --name vios --scale 2 > "$HOME/create.log" 2>&1
+'

@@ -1,0 +1,62 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+if [[ ${1:-} != --report ]]; then exec 3>/dev/null; fi
+# Send only local messages to the launcher's terminal. Raw VM logs stay private.
+report() {
+    printf '[%dm] %s\n' "$((SECONDS / 60))" "$1" >&3
+    printf '%s  %s\n' "$(date -u)" "$1"
+}
+remote() { scripts/linux-host ssh "$@"; }
+job=$(remote 'set -eu
+test "$(hostname)" = vios && test "$(id -un)" = ubuntu
+vm=$HOME/vphone-setup-work/devices/vios
+flock -n -o "$HOME/vios-lifecycle.lock" true || exit 1
+if test -f "$vm/.create-state"; then
+    if grep -qx booted "$vm/.create-state"; then echo ready; else echo partial; fi
+elif test -e "$vm/Disk.img"; then echo partial
+else echo new; fi')
+case "$job" in
+    ready)
+        report 'Starting the existing virtual phone.'
+        ./virt-ios phone start
+        exit ;;
+    partial)
+        test "${VIRT_IOS_RESUME:-0}" = 1 || { echo 'Incomplete restore. Read docs/SETUP.md before --resume.' >&2; exit 1; } ;;
+    new)
+        report 'Building the emulator and guest tools. This can take over an hour.'
+        remote 'bash -s' < scripts/guest-setup
+        report 'Preparing the graphics driver and virtual devices.'
+        remote 'bash -s' < scripts/renderer
+        make battery
+        ;;
+    *) exit 1 ;;
+esac
+remote 'set -eu; umask 077; cat >"$HOME/guest-create"; chmod 700 "$HOME/guest-create"' <scripts/guest-create
+report 'Starting iOS provisioning. Keep the VM running.'
+remote 'set -eu; cd "$HOME"; nohup setsid ./guest-create >>lifecycle.log 2>&1 </dev/null & echo "$!" >virt-ios-create.pid'
+previous=
+next=0
+while true; do
+    sleep 12
+    progress=$(remote 'set -eu; cd "$HOME"; vm=$HOME/vphone-setup-work/devices/vios
+        if kill -0 "$(cat virt-ios-create.pid)" 2>/dev/null; then
+            if test -s "$vm/.create-state"; then tail -1 "$vm/.create-state"; else echo preparing; fi
+        elif grep -qx booted "$vm/.create-state" 2>/dev/null; then echo complete
+        else echo failed; fi')
+    case "$progress" in
+        complete) report 'iOS provisioning completed.'; break ;;
+        failed) echo 'Read ~/create.log or ~/lifecycle.log inside the VM.' >&2; exit 1 ;;
+        cfw) message='Waiting for first boot, data migration and setup. This can take hours.' ;;
+        restore) message='Installing guest services.' ;;
+        patch) message='Restoring iOS to the virtual disk.' ;;
+        *) message='Preparing the virtual hardware and restore files.' ;;
+    esac
+    if [[ $previous != "$message" ]] || ((SECONDS >= next)); then
+        report "$message"
+        previous=$message
+        next=$((SECONDS+300))
+    fi
+done
+PYTHONPATH=scripts python3 -c 'from phone import display; display("refresh-power")'

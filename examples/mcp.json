@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "virt-ios": {
+      "command": "/absolute/path/to/Virt-IOS/scripts/mcp-server",
+      "env": {
+        "VIRT_IOS_APPS": "org.vios.Touch,com.apple.Preferences",
+        "VIRT_IOS_READ_ONLY": "1"
+      }
+    }
+  }
+}

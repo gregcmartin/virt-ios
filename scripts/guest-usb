@@ -1,0 +1,105 @@
+#!/bin/bash
+# Inside the isolated Ubuntu VM only. Never use the host Mac's USB bus.
+set -euo pipefail
+umask 077
+fail() { echo "$*" >&2; exit 1; }
+test "$(hostname)" = vios && test "$(id -un)" = ubuntu || fail 'Expected the VIOS Ubuntu VM'
+work="$HOME/vios-usb"
+vm="$HOME/vphone-setup-work/devices/vios"
+cd "$HOME/vphone-linux"
+test "$(git rev-parse HEAD)" = 5c4e0ec33c0189ee10d484d965848b3b9d37e39f || fail 'Unexpected vphone build'
+test -S "$work/phone.sock" || fail 'Use ./virt-ios phone start-usb on a stopped VIOS guest'
+for dev in /sys/bus/usb/devices/*; do
+    [ ! -e "$dev" ] || [[ "$(realpath "$dev")" == /sys/devices/platform/vhci_hcd* ]] || fail 'Physical USB controller present'
+done
+exec 8>"$work/operation.lock"
+flock -xn 8 || fail 'Another virtual USB operation is in progress'
+expected=$(python3 - "$vm" "$work/phone.sock" <<'PY'
+from pathlib import Path
+import sys,re
+vm,sock=sys.argv[1:]
+matches=[]
+for p in Path('/proc').glob('[0-9]*/cmdline'):
+    try:
+        args=p.read_bytes().decode(errors='replace').split('\0')
+    except OSError:
+        continue
+    if not args[0].endswith('/qemu-system-aarch64'):
+        continue
+    if not any(a.startswith('file='+vm+'/Disk.img,') for a in args):
+        continue
+    if 'socket,id=vusb,path='+sock+',server=on,wait=off' not in args:
+        continue
+    for a in args:
+        m=re.search(r'^vresearch101,.*?ecid=0x([0-9A-Fa-f]{1,16})(?:,|$)',a)
+        if m: matches.append(m[1].upper().zfill(16))
+if len(matches)!=1: sys.exit("Cannot identify one running VIOS USB guest")
+print(matches[0])
+PY
+)
+if [ "${1:-}" = connect ]; then
+    flock -ns -o "$HOME/vios-lifecycle.lock" true || fail 'Wait for iOS startup to finish before discovering USB'
+    test -z "$(ss -ltnH 'sport = :3240')" || fail 'USB/IP port is already in use'
+    if [ -s "$work/bridge.pid" ]; then
+        old=$(cat "$work/bridge.pid")
+        if [[ "$old" =~ ^[0-9]+$ ]] && test -r "/proc/$old/cmdline" &&
+           grep -Fqx "$work/phone.sock" < <(tr '\0' '\n' < "/proc/$old/cmdline"); then
+            fail 'A bridge is already discovering this phone'
+        fi
+    fi
+    # Give the emulated controller time to rearm EP0 between the three
+    # initial descriptor reads. Leave ordinary transfers at full speed.
+    python3 - "$work/discover.py" <<'PY'
+from pathlib import Path
+import sys
+source=Path('tools/vusb-usbip.py').read_text()
+start='        if trace_control:\n            usb_trace(\n                "usb.control.begin",'
+if source.count(start)!=1:
+    raise SystemExit('Unexpected USB discovery implementation')
+source=source.replace(start, '        if trace_control:\n            await asyncio.sleep(0.100)\n'+start)
+compile(source,'discover.py','exec')
+Path(sys.argv[1]).write_text(source)
+PY
+    nohup setsid python3 -u "$work/discover.py" "$work/phone.sock" --host 127.0.0.1 \
+          >"$work/bridge.log" 2>&1 </dev/null 8>&- &
+    echo "$!" > "$work/bridge.pid"
+    echo 'Started virtual USB discovery on the isolated loopback interface.'
+    exit 0
+fi
+pid=$(cat "$work/bridge.pid")
+[[ "$pid" =~ ^[0-9]+$ ]] && grep -Fqx "$work/phone.sock" < <(tr '\0' '\n' < "/proc/$pid/cmdline") || fail 'Virtual USB bridge unavailable'
+ss -ltnpH 'sport = :3240' | grep -F '127.0.0.1:3240' | grep -F "pid=$pid," >/dev/null || fail 'Waiting for the VIOS USB interface'
+cd "$work"
+unset USBMUXD_SOCKET_ADDRESS DEVICE_UDID
+export LD_LIBRARY_PATH="$work/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)"
+mapfile -t ids < <(usr/bin/idevice_id -l)
+test "${#ids[@]}" = 1 || fail 'Expected exactly one emulated USB device'
+id=${ids[0]}
+[[ "$id" =~ ^[0-9A-Fa-f]{8}-?[0-9A-Fa-f]{16}$ && "${id^^}" = *"$expected" ]] || fail 'The USB identifier does not match this guest'
+echo 'USB target matches the VIOS virtual chip ID.'
+case "${1:-}" in
+    status)
+        timeout 25 usr/bin/ideviceinfo -s -u "$id" -k ProductType
+        timeout 25 usr/bin/ideviceinfo -s -u "$id" -k ProductVersion
+        timeout 25 usr/bin/idevicepair -u "$id" validate 2>&1 | sed "s/$id/<guest>/gi";;
+    pair)
+        timeout 40 usr/bin/idevicepair -u "$id" pair 2>&1 | sed "s/$id/<guest>/gi";;
+    list)
+        timeout 40 usr/bin/ideviceinstaller -u "$id" list;;
+    install-store)
+        [[ "${2:-}" =~ ^[a-f0-9]{64}$ ]] || fail 'Expected archive digest'
+        bundle=${3:-}
+        [[ "$bundle" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$ ]] || fail 'Invalid bundle ID'
+        test ! -e "$vm/checkout.pending" || fail 'Previous action unresolved'
+        timeout 30 usr/bin/idevicepair -u "$id" validate >/dev/null 2>&1 || fail 'Pairing not verified'
+        inventory=$(timeout 40 usr/bin/ideviceinstaller -u "$id" list --all -b "$bundle")
+        [[ "$inventory" == CFBundleIdentifier,* && "$inventory" != *"$bundle"* ]] || fail 'Installation already present or inventory unavailable'
+        tmp=$(mktemp -d "$work/install.XXXXXXXX")
+        trap 'rm -f "$tmp/Store.ipa"; rmdir "$tmp"' EXIT
+        cat > "$tmp/Store.ipa"
+        echo "$2  $tmp/Store.ipa" | sha256sum -c --quiet - || fail 'Transferred archive changed'
+        echo 'Unmodified package verified. Requesting a normal iOS installation.' >&2
+        timeout 900 stdbuf -oL usr/bin/ideviceinstaller -u "$id" install "$tmp/Store.ipa" 2>&1 | \
+            stdbuf -oL tr '\r' '\n' | sed -u "s/$id/<guest>/gi" >&2;;
+    *) fail 'Use connect, status, pair, list or install-store';;
+esac

@@ -1,0 +1,76 @@
+#!/bin/bash
+# Build the VIOS battery in the pinned Linux QEMU tree. Keep the current
+# executable usable during the build and on versions without this device.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ ${VIRT_IOS_LOCAL:-0} != 1 ]]; then
+    COPYFILE_DISABLE=1 tar -cf - scripts/build-battery scripts/vios-qemu src/qemu/vios-battery.c | \
+      scripts/linux-host ssh 'set -eu; mkdir -p "$HOME/vios-cli"; cd "$HOME/vios-cli"; tar xf -; VIRT_IOS_LOCAL=1 exec scripts/build-battery'
+    exit
+fi
+wrapper=$PWD/scripts/vios-qemu
+src=$PWD/src/qemu/vios-battery.c
+cd "$HOME/vphone-linux/qemu"
+test "$(git rev-parse HEAD)" = be35519d2e04bef43d378d251748f8ae108775f5
+test -f build/build.ninja
+exec 8>"$HOME/vios-battery-build.lock"
+flock -nx 8
+if ! cmp -s "$src" hw/vmapple/vios-battery.c; then
+    install -m 644 "$src" hw/vmapple/vios-battery.c
+fi
+python3 - <<'PY'
+from pathlib import Path
+p=Path('hw/vmapple/meson.build')
+line="system_ss.add(when: 'CONFIG_VRESEARCH101', if_true: files('vios-battery.c'))\n"
+s=p.read_text()
+if line not in s:
+    if 'vios-battery.c' in s: raise SystemExit('Unexpected battery build configuration')
+    p.write_text(s.rstrip()+'\n'+line)
+# QMP enumerates VirtIO types. The power source has no device-specific
+# features beyond those offered by the transport.
+p=Path('hw/virtio/virtio-qmp.c')
+key='    case VIRTIO_ID_9P:'
+entry='    case 0x1a07: /* VIOS Apple virtual power source */'
+s=p.read_text()
+if entry not in s:
+    if s.count(key)!=1 or 'case 0x1a07:' in s:
+        raise SystemExit('Unexpected QMP feature map')
+    p.write_text(s.replace(key,entry+'\n'+key))
+PY
+git diff --check
+export PATH="$HOME/.cargo/bin:$PATH"
+export PKG_CONFIG_PATH="$PWD/../reims-vgpu/target/dist-vulkan/lib/pkgconfig"
+bin=build/qemu-system-aarch64
+if [[ -f "$bin" && ! -f "$bin.before-battery" ]]; then
+    cp --reflink=auto "$bin" "$bin.before-battery"
+fi
+ninja -j6 -C build qemu-system-aarch64
+"$bin" -device vios-battery-pci,help >/dev/null
+# Probe the status decoder on a diskless, paused machine before booting iOS.
+ulimit -c 0
+python3 - "$bin" <<'PY'
+import json,subprocess,sys
+cmd=[sys.argv[1],'-machine','virt,accel=tcg','-S','-display','none','-nodefaults',
+     '-qmp','stdio','-device','vios-battery-pci,id=vios-battery,disable-legacy=on']
+path='/machine/peripheral/vios-battery/virtio-backend'
+power=dict(path=path,property='external-power')
+read=dict(execute='qom-get',arguments=power)
+queries=[dict(execute='qmp_capabilities'),dict(execute='query-pci'),
+         dict(execute='x-query-virtio-status',arguments=dict(path=path)),read,
+         dict(execute='qom-set',arguments=dict(power,value=False)),read,
+         dict(execute='qom-set',arguments=dict(power,value=True)),read,dict(execute='quit')]
+output=subprocess.run(cmd,input=''.join(json.dumps(q)+'\n' for q in queries),
+                      stdout=subprocess.PIPE,text=True,timeout=12,check=True).stdout
+responses=[r['return'] for r in map(json.loads,output.splitlines()) if 'return' in r]
+_,buses,device,initial,_,disconnected,_,restored,_=responses
+if (initial,disconnected,restored)!=(True,False,True):
+    raise SystemExit('Battery external power control mismatch')
+ids=[d['id'] for bus in buses for d in bus['devices'] if d['qdev_id']=='vios-battery']
+if len(ids)!=1 or (ids[0]['vendor'],ids[0]['device'])!=(0x106b,0x1a07):
+    raise SystemExit('Battery PCI identity mismatch')
+if device['name']!='vios-battery' or device['num-vqs']!=1 or device['broken']:
+    raise SystemExit('Battery VirtIO status mismatch')
+print('Battery PCI registration and VirtIO status passed.')
+PY
+install -m 700 "$wrapper" "$HOME/vios-qemu.new"
+mv "$HOME/vios-qemu.new" "$HOME/vios-qemu"

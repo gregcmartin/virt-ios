@@ -1,0 +1,37 @@
+#!/bin/bash
+# Run through phone.py in the Linux environment. Never return guest serial
+# contents, account identifiers or daemon build metadata to MCP clients.
+if ! test -f "$vm/.create-state"; then
+    echo 'No graphical phone has been provisioned'
+    exit 0
+fi
+last=$(tail -1 "$vm/.create-state")
+echo "Last completed restore step: $last"
+if flock -ns -o "$HOME/vios-lifecycle.lock" true; then
+    echo 'Lifecycle job: idle'
+else
+    echo 'Lifecycle job: active'
+fi
+case "$last" in
+    patch)
+        if test -f "$vm/.runs-dfu/serial.log"; then
+            progress=$(grep -ao 'ASR RESTORE PROGRESS: [0-9]*%' "$vm/.runs-dfu/serial.log" | tail -1)
+            test -z "$progress" || echo "$progress"
+        fi;;
+    restore) echo 'Next phase: install guest services';;
+    cfw) echo 'Next phase: boot, data migration, setup and unlock';;
+    booted) echo 'Provisioning completed';;
+esac
+if test -S "$sock" && grep -Fq " $sock" /proc/net/unix; then
+    echo 'Display socket: present'
+    # Read only the confirmed emulator process, and report one numeric setting.
+    if pid=$(pgrep -xo qemu-system-aar) && test -r "/proc/$pid/environ" &&
+       tr '\0' '\n' <"/proc/$pid/cmdline" | grep -Fqx "unix:$sock,server=on,wait=off"; then
+        tr '\0' '\n' <"/proc/$pid/environ" | sed -nE 's/^LP_NUM_THREADS=([0-9]{1,2})$/Renderer thread setting: \1/p'
+    fi
+    if test -f "$vm/serial.log" && tail -c 65536 "$vm/serial.log" | grep -aE '(^panic\(cpu [0-9]+ |Nested panic detected|Debugger message: panic)' >/dev/null; then
+        echo 'Guest kernel panic. The last displayed frame may be frozen.'
+    fi
+else
+    echo 'Display socket: absent'
+fi

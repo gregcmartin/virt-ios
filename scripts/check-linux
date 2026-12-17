@@ -1,0 +1,13 @@
+#!/bin/bash
+# Test the exact release set inside the project VM without copying private state.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+python3 release/package.py --check
+COPYFILE_DISABLE=1 tar -cf - -T release/files.txt | scripts/linux-host ssh '
+    set -eu
+    test "$(hostname)" = vios && test "$(id -un)" = ubuntu
+    umask 077
+    cd "$(mktemp -d "$HOME/virt-ios-check.XXXXXXXX")"
+    tar xf -
+    VIRT_IOS_LOCAL=1 make check
+'

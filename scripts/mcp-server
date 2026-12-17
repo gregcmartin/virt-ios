@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+if [[ $# == 2 && $1 == --device ]]; then exec ./virt-ios device "$2" mcp; fi
+if [[ $# != 0 ]]; then echo 'Usage: scripts/mcp-server [--device NAME]' >&2; exit 2; fi
+export PYTHONPATH="$PWD/scripts"
+exec .work/mcp/bin/python src/agent/server.py

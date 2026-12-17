@@ -1,0 +1,53 @@
+#!/bin/bash
+# Fetch sources and build the D93AP / iOS 27.2.1 board.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ROOT=$PWD
+mkdir -p .work/bin .work/pro
+cd .work
+pin=edfc19433da8d04d5927a7b1932acce4034f307c
+if [ ! -d darwin-vm/.git ]; then
+  git init -q darwin-vm
+  git -C darwin-vm remote add origin https://github.com/jprx/darwin-vm.git
+  git -C darwin-vm fetch --depth 1 origin "$pin"
+  git -C darwin-vm checkout -q --detach FETCH_HEAD
+fi
+test "$(git -C darwin-vm rev-parse HEAD)" = "$pin"
+git -C darwin-vm submodule update --init --depth 1
+test "$(git -C darwin-vm/qemu-sptm rev-parse HEAD)" = bad6336fb24211f8c4e8e946c259bd5b12417340
+py=$(command -v python3.12 || true)
+test -n "$py" || { echo 'Install Python 3.12 with brew install python@3.12' >&2; exit 1; }
+if [ ! -x bin/ninja ]; then
+  "$py" -m venv venv
+  venv/bin/python -m pip install ninja==1.13.0
+  ln -s ../venv/bin/ninja bin/ninja
+fi
+[ -x bin/python3 ] || ln -s "$py" bin/python3
+export PATH="$PWD/bin:$PATH"
+if [ ! -x bin/ipsw ]; then
+  curl -fsSL --retry 2 https://github.com/blacktop/ipsw/releases/download/v3.1.762/ipsw_3.1.762_macOS_arm64.tar.gz -o bin/ipsw.tgz
+  echo '06fa6db70300bfbc3bc01244217fb242ddedf0a4ce9b434c9bb5a99111aa5316  bin/ipsw.tgz' | shasum -a 256 -c -
+  tar -C bin -xzf bin/ipsw.tgz ipsw
+fi
+(
+  cd darwin-vm/qemu-sptm
+  mkdir -p build
+  cd build
+  if [ ! -f build.ninja ]; then
+    ../configure --python="$py" --target-list=aarch64-softmmu --disable-pvg --disable-docs --disable-werror --disable-gtk --disable-sdl --disable-tools
+  fi
+  ninja -j"${JOBS:-10}" qemu-system-aarch64
+)
+cd pro
+for file in get_files.sh dt_fixup.py nvram.bin build_tc.py launchdaemons sysroot; do
+  [ -e "$file" ] || ln -s "../darwin-vm/$file" .
+done
+if [ ! -s firmware/ramdisk.tc ]; then
+  DEVNAME='iPhone17,1' URL="${VIRT_IOS_RESTORE_URL:?Supply the authorized iPhone17,1 24B156 IPSW URL}" ./get_files.sh
+fi
+(cd ipsw_db/24B156__iPhone17,1 && shasum -a 256 -c "$ROOT/scripts/firmware.sha256")
+if [ ! -s console.dmg ]; then
+  cp -c firmware/ramdisk.dmg console.new.dmg
+  "$ROOT/scripts/console-ownership" .work/pro/console.new.dmg
+  mv console.new.dmg console.dmg
+fi

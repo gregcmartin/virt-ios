@@ -1,0 +1,40 @@
+#!/bin/bash
+# Run in the disposable Ubuntu VM. Never modify host kernel services.
+set -euo pipefail
+umask 077
+test "$(hostname)" = vios && test "$(id -un)" = ubuntu || exit 1
+for dev in /sys/bus/usb/devices/*; do
+    [ ! -e "$dev" ] || [[ "$(realpath "$dev")" == /sys/devices/platform/vhci_hcd* ]] || exit 1
+done
+pin=5c4e0ec33c0189ee10d484d965848b3b9d37e39f
+cd "$HOME"
+exec 7>"$HOME/virt-ios-setup.lock"
+flock -nx 7 || { echo 'Setup already in progress.' >&2; exit 1; }
+test ! -e "$HOME/vphone-setup-work/devices/vios/.create-state" || exit 1
+sudo apt-get update -qq
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git curl ca-certificates \
+    python3-venv python3-pil tesseract-ocr tesseract-ocr-eng mesa-vulkan-drivers dpkg-dev \
+    "linux-headers-$(uname -r)" libpng-dev
+if [ ! -e vphone-linux ]; then
+    git init -q vphone-linux
+    git -C vphone-linux remote add origin https://github.com/YahiaAngelo/vphone-linux.git
+fi
+cd vphone-linux
+if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+    git fetch --depth 1 origin "$pin"
+    git checkout -q --detach FETCH_HEAD
+fi
+test "$(git rev-parse HEAD)" = "$pin"
+export PATH="$HOME/.cargo/bin:$PATH"
+release=$HOME/vphone-setup-work/vphone-release
+mkdir -p "$release"
+bundle="$release/VPhone-2.17.1.zip"
+if test ! -f "$bundle"; then
+    curl -fsSL --retry 3 https://github.com/Lakr233/vphone-cli/releases/download/2.17.1/VPhone-2.17.1.zip -o "$bundle.partial"
+    mv "$bundle.partial" "$bundle"
+fi
+echo "3aa6b4e97278b2fa4d0cede80569f135316310d69daf75ecd5a4ccfdd0b317e9  $bundle" | sha256sum -c -
+# Only the pinned commits are needed. Full history includes years of QEMU changes.
+git submodule update --init --depth 1 --jobs 3
+./setup/setup.sh -y
+test "$(git -C metal2vulkan rev-parse HEAD)" = 6adfad109541dcfe2a103569eabdfb34bc7c4cf0

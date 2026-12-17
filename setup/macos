@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+[[ $(uname -s)/$(uname -m) == Darwin/arm64 ]] || { echo 'Apple silicon required.' >&2; exit 1; }
+xcode-select -p >/dev/null || { echo 'Install Command Line Tools with xcode-select --install.' >&2; exit 1; }
+command -v brew >/dev/null || { echo 'Install Homebrew from https://brew.sh and run again.' >&2; exit 1; }
+packages=(pkgconf tesseract)
+if [[ $1 != headless ]]; then packages+=(sdl2 libpng); fi
+command -v uv >/dev/null || packages+=(uv)
+if [[ $1 != client ]]; then packages+=(qemu cdrtools); fi
+missing=()
+for pkg in "${packages[@]}"; do
+    brew list --versions "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+done
+if ((${#missing[@]})); then brew install "${missing[@]}"; fi
