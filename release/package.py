@@ -11,6 +11,9 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = 'release/files.txt'
+# This single reviewed README asset is public on GitHub and excluded from source ZIPs.
+README_IMAGE = 'docs/images/iphone-home.png'
+README_IMAGE_SHA256 = '49703a7ccd40c53e985a5722c8677d33c95962fb2279537257ec384219aca4f8'
 FORBIDDEN = re.compile(
     r'/(?:Users|home)/[^/\s]+/|-----BEGIN [A-Z ]*PRIVATE KEY-----|'
     r'(?i:\b(?:ssh-ed25519|ssh-rsa) [A-Za-z0-9+/]{32,}|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|'
@@ -50,6 +53,12 @@ def read_set():
         raise ValueError('Expected a sorted, unique release manifest.')
     if (ROOT/'.git').exists():
         tracked = subprocess.check_output(['git','ls-files','-z'],cwd=ROOT).decode().strip('\0').split('\0')
+        if README_IMAGE in tracked:
+            image = ROOT/README_IMAGE
+            if (image.resolve()!=image or not image.is_file() or image.stat().st_size > 4*1024*1024
+                    or hashlib.sha256(image.read_bytes()).hexdigest()!=README_IMAGE_SHA256):
+                raise ValueError('Review the README screenshot and its metadata before changing the pinned digest.')
+            tracked.remove(README_IMAGE)
         if set(paths)!=set(tracked):
             raise ValueError('Review changes to the tracked files and update release/files.txt.')
     return {path:validate(path) for path in paths}

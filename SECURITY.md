@@ -19,6 +19,8 @@ The optional [SessionCheck experiment](docs/DEVICES.md#prove-a-session-survived-
 
 ## What may never enter a public release
 
-Do not publish guest disks, firmware, extracted frameworks, signed builds, device identifiers, IPA archives, certificates, private keys, provisioning records, account information, receipts, screenshots, logs or agent histories. Keep `.work`, `build` and any external runtime directory private. Use only the reviewed source archive for sharing. Avoid copying the whole checkout after running setup.
+Do not publish guest disks, firmware, extracted frameworks, signed builds, device identifiers, IPA archives, certificates, private keys, provisioning records, account information, receipts, private screen captures, logs or agent histories. Keep `.work`, `build` and any external runtime directory private. Use only the reviewed source archive for sharing. Avoid copying the whole checkout after running setup.
+
+The public README uses one reviewed Home Screen capture from a disposable guest. The source archive excludes the image. Check any proposed replacement at full resolution for notifications, widget content, locations, account details and personal identifiers. Inspect file metadata separately. Keep all other captures private.
 
 Report a security problem privately to the maintainer through the repository's private reporting channel when enabled. Share versions and a minimal synthetic reproduction. Omit guest contents, personal details, credentials and raw logs.

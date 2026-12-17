@@ -6,6 +6,14 @@ Virt-IOS brings a graphical iOS research guest, a desktop viewer and a local [Mo
 
 The reference system runs **iOS 27.0.1** on a research board inside an isolated Ubuntu VM. A physical iPhone, cloud device farm and bundled AI model are unnecessary. The repo contains source and build instructions. Everything needed to reconstruct the guest is fetched or supplied separately on the operator's machine.
 
+<p align="center">
+  <a href="https://github.com/gregcmartin/virt-ios/blob/main/docs/images/iphone-home.png">
+    <img src="https://raw.githubusercontent.com/gregcmartin/virt-ios/main/docs/images/iphone-home.png" width="240" alt="The iPhone Home Screen running in Virt-IOS on Apple silicon">
+  </a>
+  <br>
+  <sub>iOS 27.0.1 running locally in Virt-IOS · Select the screenshot for the full 860 × 1864 view.</sub>
+</p>
+
 ### Native app compatibility
 
 | What you can test | What we observed on iOS 27.0.1 |

@@ -33,6 +33,7 @@ __pycache__/
 *.pyc
 *.log
 *.png
+!/docs/images/iphone-home.png
 *.zip
 *.ipa
 *.img
