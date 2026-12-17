@@ -44,6 +44,62 @@ Configure independent MCP servers. Each process has a fixed target. An agent can
 
 No credentials move between devices. A new phone starts with a separate identity and storage. Sign-in, persistence and account revocation remain specific to the app and service.
 
+## Prove a session survived a cold boot
+
+Use a disposable named phone on a Mac with Xcode. This experiment tests the native [SessionCheck app](../examples/SessionCheck.m) and a [private HTTPS service](../tests/session_service.py) that runs on the Ubuntu VM's loopback interface. It requires no Apple or third-party account. The app uses a one-time test grant, pins the service certificate and stores its session only in its own iOS Keychain group. MCP reads the app's result and the test runner independently checks the service counters.
+
+Provision the phone with `./quickstart --device lab --headless` if needed. Make sure the Home Screen is unlocked, the clocks are aligned and no other agent is driving the phone. Run the commands from the project root. Use the same profile throughout.
+
+Start the service in one terminal and wait for the ready message.
+
+```sh
+python3 tests/session_lab.py lab init
+```
+
+In a second terminal, install the app. The installer builds a private IPA in temporary storage and launches it.
+
+```sh
+.work/mcp/bin/python tests/session_lab.py lab install
+```
+
+If iOS requests local network access, inspect the prompt in the private viewer. Close the viewer before the login test.
+
+```sh
+.work/mcp/bin/python tests/session_lab.py lab login
+```
+
+Wait for `"verified": true` and `"checks": 1`. Stop the service, wait for the first terminal to return to its prompt, then shut down and restart the entire named VM.
+
+```sh
+python3 tests/session_lab.py lab stop
+./virt-ios device lab down
+./virt-ios device lab up
+./virt-ios device lab phone clock-status
+```
+
+After boot, correct any clock drift with `./virt-ios device lab phone sync-clock`. Leave SessionCheck closed. Restart the existing service in the first terminal and wait for the ready message.
+
+```sh
+python3 tests/session_lab.py lab serve
+```
+
+In the second terminal, verify the session, revoke it on the server, then verify rejection.
+
+```sh
+.work/mcp/bin/python tests/session_lab.py lab resume
+python3 tests/session_lab.py lab revoke
+.work/mcp/bin/python tests/session_lab.py lab denied
+python3 tests/session_lab.py lab stop
+```
+
+| Operation | Expected evidence |
+| --- | --- |
+| `login` | Grant consumed, Keychain write successful, authenticated visit 1 |
+| `resume` | Different Ubuntu boot, launch through a new MCP connection without login, authenticated visit 2 |
+| `denied` | Same session rejected with HTTP 401, Keychain deletion confirmed, two successes and one rejection |
+
+If an operation times out, inspect `python3 tests/session_lab.py lab status` and the private viewer before attempting more input. The service allows one enrollment per disposable installation and expires six hours after initialization. The app and service keep test data on that VM. Never distribute the IPA, state directory or a checkpoint. The result demonstrates cold-start persistence for this app only. The service state rolls back with its VM, so the experiment cannot establish how an external service handles a snapshot restore.
+
 ## Save and restore
 
 Use disposable test data. Close viewers, stop active tools and disconnect agents before a rollback. Finish or reconcile any pending transaction first. Never roll back an in-flight request. A remote service can retain every action even when the phone returns to a previous state.

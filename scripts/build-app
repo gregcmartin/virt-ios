@@ -2,15 +2,36 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-tmp=$(mktemp -d "$PWD/build/Touch.XXXXXX")
-app=$tmp/Payload/Touch.app
+name=Touch
+compiler=clang++
+source=examples/Touch.mm
+flags=(-std=c++20)
+if [[ ( $# == 2 || $# == 4 ) && $1 == --store && $2 =~ ^[1-9][0-9]{0,14}$ ]]; then
+    if [[ $# == 4 && ( $3 != --clip || ${#4} -gt 255 || ! $4 =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ) ]]; then
+        echo 'Expected --clip followed by an App Clip bundle ID.' >&2
+        exit 2
+    fi
+    name=StorePage
+    compiler=clang
+    source=examples/StorePage.m
+    flags=(-framework StoreKit)
+elif (( $# )); then
+    echo 'Usage: scripts/build-app [--store ITEM_ID [--clip CLIP_BUNDLE_ID]]' >&2
+    exit 2
+fi
+tmp=$(mktemp -d "$PWD/build/$name.XXXXXX")
+app=$tmp/Payload/$name.app
 mkdir -p "$app"
-xcrun --sdk iphoneos clang++ -target arm64-apple-ios18.0 -std=c++20 -O2 -fobjc-arc -framework UIKit -framework Foundation examples/Touch.mm -o "$app/Touch"
-python3 - "$app/Info.plist" <<'PY'
+xcrun --sdk iphoneos "$compiler" -target arm64-apple-ios18.0 "${flags[@]}" -O2 -fobjc-arc -framework UIKit -framework Foundation "$source" -o "$app/$name"
+python3 - "$app/Info.plist" "$name" "${2:-}" "${4:-}" <<'PY'
 import sys, plistlib
+name=sys.argv[2]
+metadata={'StoreItem':int(sys.argv[3])} if name=='StorePage' else {}
+if sys.argv[4]:
+    metadata['ClipBundle']=sys.argv[4]
 with open(sys.argv[1], 'wb') as file:
-    plistlib.dump(dict(CFBundleIdentifier="org.vios.Touch", CFBundleName="Touch",
-        CFBundleExecutable="Touch", CFBundleVersion="1", CFBundleShortVersionString="1.0",
+    plistlib.dump(dict(CFBundleIdentifier="org.vios."+name, CFBundleName=name, **metadata,
+        CFBundleExecutable=name, CFBundleVersion="1", CFBundleShortVersionString="1.0",
         CFBundleSupportedPlatforms=["iPhoneOS"], CFBundlePackageType="APPL",
         UIDeviceFamily=[1], MinimumOSVersion="18.0", UILaunchScreen={},
         UIApplicationSceneManifest=dict(UIApplicationSupportsMultipleScenes=False,
@@ -19,6 +40,6 @@ with open(sys.argv[1], 'wb') as file:
 PY
 codesign -fs - "$app"
 codesign --verify "$app"
-(cd "$tmp" && zip -q -r Touch.ipa Payload)
-mv "$tmp/Touch.ipa" build/Touch.ipa
+(cd "$tmp" && zip -q -r "$name.ipa" Payload)
+mv "$tmp/$name.ipa" "build/$name.ipa"
 python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$tmp"

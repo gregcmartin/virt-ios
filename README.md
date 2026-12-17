@@ -6,6 +6,14 @@ Virt-IOS brings a graphical iOS research guest, a desktop viewer and a local [Mo
 
 The reference system runs **iOS 27.0.1** on a research board inside an isolated Ubuntu VM. A physical iPhone, cloud device farm and bundled AI model are unnecessary. The repo contains source and build instructions. Everything needed to reconstruct the guest is fetched or supplied separately on the operator's machine.
 
+### Native app compatibility
+
+| What you can test | What we observed on iOS 27.0.1 |
+| --- | --- |
+| [Native controls](docs/BENCHMARKS.md) | An MCP client read Settings, drove a UIKit counter and rejected stale taps. |
+| [Session persistence](docs/DEVICES.md#prove-a-session-survived-a-cold-boot) | SessionCheck signed in once to a private test service. After a full VM restart it used its iOS Keychain session for a second authenticated request. The service rejected the next request after revocation. |
+| [App Store authorization](docs/SETUP.md#open-a-native-storekit-recommendation) | **Blocked on the test guests.** StoreKit displayed the Uber Eats listing. The installed app, a fresh download request and the App Clip all required Apple sign-in. Uber Eats login and checkout remain unverified. |
+
 ## Start here
 
 On Apple silicon, open **Virt-IOS.command** in Finder. On Linux with KVM, run **Virt-IOS.sh**. Both launchers run the same command from the project root.
@@ -18,7 +26,7 @@ The first run installs missing dependencies, builds the desktop client, runs tes
 
 | Host | Prerequisites | Verification |
 | --- | --- | --- |
-| Apple silicon macOS | Homebrew, Command Line Tools, HVF | Fresh Ubuntu boot, C++ builds, MCP and live iOS controls tested. Xcode is optional for building the sample IPA. |
+| Apple silicon macOS | Homebrew, Command Line Tools, HVF | Fresh Ubuntu boot, C++ builds, MCP and live iOS controls tested. Building the native iPhoneOS samples requires Xcode and the iPhoneOS SDK. |
 | Ubuntu or Debian on arm64 or x86-64 | Python 3.10+, apt, sudo, KVM access for full setup | Client, viewer and MCP tested on Ubuntu 26.04 arm64. Physical Linux KVM launch and x86-64 remain unverified. |
 
 Want to try just the agent interface first? No firmware is needed for these checks.
@@ -39,7 +47,7 @@ Try asking your agent to run the **touch** recipe after installing the [sample](
 ./virt-ios view
 ```
 
-For manual sign-in, close the normal viewer and run `./virt-ios view --private`. The private viewer holds a guest-side lock that blocks MCP display and input across clients. Close it to resume agent control.
+Use a dedicated test identity. For manual sign-in, close the normal viewer and run `./virt-ios view --private`. The private viewer blocks cooperating MCP clients from inspecting or driving the screen. Close it to resume agent control. Review the [security limits](SECURITY.md) before entering any credentials.
 
 ### Choose a workflow
 
@@ -86,12 +94,11 @@ A second name selects a separate disk and control channel. The viewer builds on 
 
 Virt-IOS builds on these projects. The CPU model, Linux port, guest daemon and graphics translators are upstream work. See [dependencies and attribution](THIRD_PARTY.md) and [architecture](docs/ARCHITECTURE.md) for source pins and implementation boundaries.
 
-## What works today
+## Additional test results
 
 - The [native benchmark](docs/BENCHMARKS.md) verified three UIKit increments and refused three stale actions. Recording and replay each advanced the counter once across separate app and MCP processes. Settings returned native accessibility elements.
 - Two virtual iPhones ran concurrently on Apple silicon. Separate MCP servers read both screens. One tap advanced only the target counter. A live checkpoint took 10.9 seconds and rollback took 23.2 seconds including a recovery checkpoint. The target returned to zero and required operator review before further agent input.
 - Four rendering threads reduced median offscreen Metal frame time by 31–36% in two warm runs compared with a two-thread baseline. Startup and slow frames varied considerably. Application throughput still needs measurement.
-- Third-party Store authorization is unresolved on the reference guest. Installation can succeed while launch still requests the purchasing account. The [native launch check](docs/SETUP.md#verify-a-native-launch) detected the system prompt over Uber Eats. No successful login or food order has been demonstrated.
 - A second iOS installation reached the Home Screen, installed the public Touch sample and verified its native UI. This run used cached downloads and manual resumes during installer development. An uninterrupted restore from the final archive still needs verification.
 
 ## Develop and release
@@ -102,4 +109,4 @@ Independent research project. Apple, iOS and iPhone are trademarks of Apple Inc.
 
 ## License
 
-Original Virt-IOS code and documentation use the [MIT License](LICENSE). The [QEMU device](src/qemu/vios-battery.c) retains [GPL-2.0-or-later](LICENSE.GPL-2.0). See [third-party notices](THIRD_PARTY.md) for upstream licenses and attribution.
+Original Virt-IOS code and documentation use the [MIT License](LICENSE). The QEMU device retains [GPL-2.0-or-later](LICENSE.GPL-2.0). See [third-party notices](THIRD_PARTY.md) for upstream licenses and attribution.

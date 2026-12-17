@@ -15,6 +15,8 @@ Use a disposable research environment, a separate test identity and data you can
 
 Memory checkpoints can contain active login tokens, clipboard contents and private input. Keep the entire state directory on private, access-controlled storage. The local QEMU monitor is privileged. Never forward its socket or share a live disk. Rollback cannot undo external effects. Verify the remote outcome independently before enabling input again. Never replay workflows on sensitive accounts or use a restored screen as proof of a new transaction.
 
+The optional [SessionCheck experiment](docs/DEVICES.md#prove-a-session-survived-a-cold-boot) uses a synthetic account. Its locally generated IPA contains a one-time enrollment grant. Its HTTPS service keeps a private TLS key and session digests inside the Ubuntu VM. Keep these artifacts private even after revocation. Restoring a checkpoint can rewind both the test service and its client.
+
 ## What may never enter a public release
 
 Do not publish guest disks, firmware, extracted frameworks, signed builds, device identifiers, IPA archives, certificates, private keys, provisioning records, account information, receipts, screenshots, logs or agent histories. Keep `.work`, `build` and any external runtime directory private. Use only the reviewed source archive for sharing. Avoid copying the whole checkout after running setup.

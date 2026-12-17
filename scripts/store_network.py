@@ -6,7 +6,8 @@ from guest_probe import run_probe
 from phone import rpc, store_status
 from guest_clock import sample
 
-HOSTS = ('account.apple.com', 'appleid.cdn-apple.com', 'idmsa.apple.com', 'gsa.apple.com', 'apps.apple.com')
+HOSTS = ('account.apple.com', 'appleid.cdn-apple.com', 'idmsa.apple.com', 'gsa.apple.com',
+         'apps.apple.com', 'bag.itunes.apple.com', 'fpinit.itunes.apple.com')
 
 
 def results(output):

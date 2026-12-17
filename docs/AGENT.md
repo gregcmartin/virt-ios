@@ -31,6 +31,12 @@ EOF_REQUESTS
 
 A launch request can return before the app is ready. Confirm the foreground before acting. If the result is uncertain, collect a new observation. Do not replay an input after a timeout.
 
+### Check authorization before driving an app
+
+Call `app_status` for the target bundle. Registration means iOS knows about the app. A verified foreground means the target process is active. Neither proves the service has authenticated the user. Treat `authorization: unknown` as inconclusive. If an Apple Account prompt, a Store card or an account recovery screen covers the app, stop input and return control to the operator. Never enter credentials through MCP.
+
+Use the [native launch check](SETUP.md#verify-a-native-launch) for an installed app. To test session persistence without a real account, use [SessionCheck](DEVICES.md#prove-a-session-survived-a-cold-boot). It compares the native UI with a private server's count of authenticated requests.
+
 ## Interface
 
 | Tools | Use |

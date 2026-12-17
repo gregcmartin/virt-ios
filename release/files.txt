@@ -16,6 +16,8 @@ docs/RELEASE.md
 docs/SETUP.md
 examples/MetalTiming.mm
 examples/Probe.mm
+examples/SessionCheck.m
+examples/StorePage.m
 examples/StoreTLS.m
 examples/Touch.mm
 examples/mcp.json
@@ -95,6 +97,8 @@ tests/renderer/bench.cpp
 tests/renderer/compare.py
 tests/renderer/layer.frag
 tests/renderer/layer.vert
+tests/session_lab.py
+tests/session_service.py
 tests/test_agent.py
 tests/test_battery.py
 tests/test_channel.py
@@ -102,6 +106,7 @@ tests/test_clock_renderer.py
 tests/test_devices.py
 tests/test_keyboard.py
 tests/test_ocr.py
+tests/test_session.py
 tests/test_transport.py
 tests/test_vios.py
 tests/test_workflows.py

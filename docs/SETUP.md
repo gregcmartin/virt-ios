@@ -91,7 +91,7 @@ For an authorized, original Store IPA use `./virt-ios phone store-install /path/
 
 - `make test-battery` requires both 100% charge and the native full state. `make battery` rebuilds the device in an existing prepared VM. Changes take effect at the next boot.
 - `make bench-viewer` exercises the frame protocol with a synthetic display. `make bench-reads` uses live guest service queries. `make bench-renderer` compares host Vulkan workloads inside the arm64 VM.
-- `make bench-metal` and `make test-store-network` require Xcode. They build short-lived diagnostic executables for the guest. The network probe checks DNS and public Store TLS endpoints without submitting account data.
+- `make bench-metal` and `make test-store-network` require Xcode. They build short-lived diagnostic executables for the guest. The network probe checks DNS and TLS handshakes for [seven Apple endpoints](../scripts/store_network.py) without submitting account data. All seven passed on both test phones while Apple sign-in was still required.
 - For a stopped guest, `VIOS_RENDER_THREADS=4 ./virt-ios phone start` selects four software-renderer threads for one boot. Try 2, 3, 4 or 6 and check the active value with `./virt-ios phone status`. The default is two.
 
 ## Verify a native launch
@@ -102,11 +102,35 @@ Run `./virt-ios phone verify-app BUNDLE` for a native developer build or `./virt
 | --- | --- |
 | `not_installed` | Confirm the bundle ID and supply an authorized build. |
 | `check_clocks` or `check_store_services` | Inspect the reported clock offsets or service profile. Use `make test-store-network` for the separate native network probe. |
-| `purchase_authorization_required` or `store_sign_in_required` | Stop automated launches. Inspect the system prompt yourself in private mode. Do not send credentials to an agent. |
+| `purchase_authorization_required`, `store_sign_in_required` or `system_authorization_prompt` | Stop automated launches. Inspect the system prompt yourself in private mode. Do not send credentials to an agent. |
 | `verified_native_ui` | Two readable observations passed. Inspect the actual app session separately. |
 | Other or unverified | Stop before any input. Inspect the viewer and service status. |
 
 An app can be registered and appear by name behind an authorization alert. Neither a bundle ID, successful network probe nor the state of the downloader account grants authorization inside iOS. Review [Apple's connection checks](https://support.apple.com/en-us/108093) and the [upstream sign-in issue](https://github.com/Lakr233/vphone-cli/issues/393). If the guest cannot complete authorization, use a publisher-authorized iPhoneOS test build that supports this environment. Keep the original Store package intact.
+
+### Open a native StoreKit recommendation
+
+When the App Store app cannot display a listing, try Apple's [product sheet](https://developer.apple.com/documentation/storekit/skstoreproductviewcontroller) or [recommendation overlay](https://developer.apple.com/documentation/storekit/skoverlay) on a disposable guest. Use a Mac with Xcode to build the helper. Set `ITEM_ID` to the numeric part of the official listing and replace `lab` with your phone name. If the publisher offers a native [App Clip](https://developer.apple.com/documentation/appclip/configuring-the-launch-experience-of-your-app-clip), append `--clip "$CLIP_BUNDLE_ID"` to the build command. Supply the published Clip bundle identifier without the team prefix.
+
+```sh
+scripts/build-app --store "$ITEM_ID"
+./virt-ios device lab install build/StorePage.ipa
+./virt-ios device lab view --private
+```
+
+Select **Show recommendation** for a native app card or **Show product** for the full sheet. The helper never presses an acquisition or launch button. Inspect the item before interacting. StoreKit can report success loading a sheet whose contents subsequently show a connection error. The overlay can display **Open** for an installed app even when iOS still requires authorization. Stop at a purchasing-account prompt. Keep Apple credentials out of the terminal and MCP. Close the viewer before resuming checks.
+
+With a Clip configured, select **Request native App Clip**. The helper requests Apple's default Clip link with [universal links only](https://developer.apple.com/documentation/uikit/uiapplication/openexternalurloptionskey/universallinksonly), so an unavailable native route has no browser fallback. A successful callback confirms that iOS accepted the link. Check the foreground app and visible controls before treating it as a launch. A publisher can limit a Clip to a specific task.
+
+The following observations came from the [Uber Eats test](../recipes/uber-eats/SKILL.md) on two iOS 27.0.1 guests. The operator inspected the Store and Clip cards separately from the installed-app launch check. The local prompt classifier recognizes only some English alerts.
+
+| Native action | Result |
+| --- | --- |
+| Installed Store app, **Open** | System requested the purchasing account |
+| Fresh phone, **Get** | System requested an Apple Account in Settings |
+| Fresh phone, **Open** on the native Clip card | Separate Apple Account sign-in form appeared before the Clip could run |
+
+[Personal purchases in Apple Configurator](https://support.apple.com/guide/apple-configurator-mac/intro-to-content-distribution-cadeff1b0be8/mac) still require the purchasing account on the device. [Device assignment](https://support.apple.com/guide/deployment/content-distribution-methods-dep7cef2e0ea/web) is a separate organizational licensing route. No enrollment or device assignment has been verified on this guest.
 
 ### Virtual USB during a fresh restore
 

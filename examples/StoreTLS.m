@@ -6,7 +6,8 @@
 int main(void) {
     @autoreleasepool {
         NSArray *hosts = @[@"account.apple.com", @"appleid.cdn-apple.com",
-                           @"idmsa.apple.com", @"gsa.apple.com", @"apps.apple.com"];
+                           @"idmsa.apple.com", @"gsa.apple.com", @"apps.apple.com",
+                           @"bag.itunes.apple.com", @"fpinit.itunes.apple.com"];
         dispatch_group_t group = dispatch_group_create();
         dispatch_queue_t queue = dispatch_queue_create("org.vios.tls", DISPATCH_QUEUE_SERIAL);
         for (NSString *host in hosts) {

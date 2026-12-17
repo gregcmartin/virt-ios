@@ -36,6 +36,14 @@ The [device controller](../scripts/device.py) resolves a local name to independe
 
 The [semantic observer](../src/agent/semantic.py) fingerprints a verified bundle, process and ordered controls. It compares the last observation in memory, excludes geometry and masks secure controls. [Recordings](../src/agent/workflow.py) bind before and after states independently of process IDs to allow a fresh app process. Each replay step also checks the current process-specific state ID. A local key authenticates the saved selectors and screen fingerprints. See [device operations](DEVICES.md) and the [benchmark protocol](BENCHMARKS.md).
 
+## Native session and Store diagnostics
+
+The [session runner](../tests/session_lab.py) uses a fresh MCP client for each operation and limits it to [SessionCheck](../examples/SessionCheck.m). The app exchanges a single-use test grant for a session over HTTPS. It pins the certificate of a [test service](../tests/session_service.py) on the Ubuntu VM's loopback interface and writes the session to a device-only iOS Keychain item. The agent sees the visit count. The session secret stays out of MCP.
+
+The service stores a digest of the Ubuntu boot ID at login. A cold-start check requires a different boot, an inactive app and a new authenticated visit. A service restart alone cannot pass. Revocation succeeds only when the service rejects the same session and the app confirms Keychain deletion. A [saved UI cue](DEVICES.md#reuse-a-native-session) checks only a label.
+
+The [StorePage sample](../examples/StorePage.m) separately presents a StoreKit sheet, a recommendation or a native App Clip link. The operator selects identifiers at build time. The sample provides no Apple Account credentials or launch authorization. See [Store observations](SETUP.md#open-a-native-storekit-recommendation).
+
 ## Graphics and power
 
 The upstream graphics path translates the guest's paravirtual graphics work through reims-vgpu and metal2vulkan to Vulkan. [The software-renderer build](../scripts/renderer) selects a private Mesa lavapipe driver and maps a two-sample request to four samples when the driver lacks two-sample support. This approximation can change memory use and antialiasing.
